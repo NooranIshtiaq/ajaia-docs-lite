@@ -1,13 +1,19 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import fs from 'node:fs';
-import { openDatabase, SEED_PASSWORD } from '../server/db.js';
 import { createApp } from '../server/app.js';
+import { createTestDatabase, SEED_PASSWORD } from './database.js';
 
 let app;
+let db;
 
-beforeEach(() => {
-  app = createApp(openDatabase(':memory:'));
+beforeEach(async () => {
+  db = await createTestDatabase();
+  app = createApp(db);
+});
+
+afterEach(async () => {
+  await db.end();
 });
 
 /** Returns a supertest agent that keeps the session cookie for this user. */

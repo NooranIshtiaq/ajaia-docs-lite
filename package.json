@@ -5,22 +5,27 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"node --watch server/index.js\" \"vite\"",
     "build": "vite build",
-    "start": "NODE_ENV=production node server/index.js",
+    "start": "node server/index.js",
+    "db:migrate": "node server/migrate.js",
+    "db:import-sqlite": "node server/import-sqlite.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@neon/config": "^1.20.2",
     "@tiptap/extension-placeholder": "^3.35.3",
     "@tiptap/pm": "^3.35.3",
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
+    "@vercel/functions": "^4.0.9",
     "@vitejs/plugin-react": "^6.4.0",
-    "better-sqlite3": "^13.2.0",
     "cookie-parser": "^1.4.7",
+    "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "mammoth": "^1.13.1",
     "marked": "^18.4.5",
     "multer": "^2.5.0",
+    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sanitize-html": "^2.19.0",
@@ -28,7 +33,9 @@
     "vite": "^8.4.6"
   },
   "devDependencies": {
+    "better-sqlite3": "^13.2.0",
     "concurrently": "^10.1.0",
+    "pg-mem": "^3.0.14",
     "supertest": "^7.3.2",
     "vitest": "^5.1.2"
   },

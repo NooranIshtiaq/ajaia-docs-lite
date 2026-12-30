@@ -3,16 +3,16 @@
 ## Shape of the system
 
 ```
-Browser (React + TipTap)  ──JSON/cookie──▶  Express API  ──▶  SQLite (better-sqlite3)
+Browser (React + TipTap)  ──JSON/cookie──▶  Express API  ──▶  Neon Postgres (node-postgres)
         ▲                                        │
-        └──────── static build (dist/) ──────────┘   one Node process, one deployable
+        └──────── static build (public/) ────────┘   Vercel static assets + Express Function
 ```
 
 - **Frontend:** React 19 + Vite. The editor is **TipTap 3** (on ProseMirror). Routing is a tiny hash router: two pages don't justify a dependency.
-- **Backend:** Express 5. `createApp(db)` takes the database as an argument, so tests run the real app against an in-memory database.
-- **Storage:** SQLite stores users, sessions, documents, shares, access requests, and short-lived document presence.
+- **Backend:** Express 5. `createApp(db)` takes a PostgreSQL-compatible pool as an argument, so tests run the real app against an in-memory PostgreSQL-compatible database.
+- **Storage:** Neon Postgres stores users, sessions, documents, shares, access requests, and short-lived document presence.
 - **Presence:** Open document pages refresh a presence lease every 15 seconds. Expired records are ignored; this shows who is viewing, not live co-editing.
-- **Deploy:** one service serves both the API and the static client. No CORS, no second deploy, cookies just work.
+- **Deploy:** Vercel serves the Vite output from `public/` and runs the Express API as a Function. The browser and API share an origin, so cookies work without CORS.
 
 ## What I prioritized, and why
 
@@ -31,7 +31,7 @@ Browser (React + TipTap)  ──JSON/cookie──▶  Express API  ──▶  SQ
 |---|---|---|
 | **Store HTML, not ProseMirror JSON** | Imports produce HTML; it is readable in the DB; easy to export later. | The sanitizer allowlist must match the editor schema. JSON would be stricter. |
 | **Server-side allowlist sanitizing** (`sanitize-html`) | The API accepts HTML from any client, so it must not trust the editor to have cleaned it. Script tags, `on*` handlers, styles and iframes are stripped (covered by a test). | Formatting outside the allowlist (colors, tables) is dropped on import. |
-| **SQLite** | No setup and no paid service, a real relational model with foreign keys and cascades, and synchronous queries keep the code simple. | One writer, and not durable on free hosts with ephemeral disks. Moving to Postgres would mean changing the SQL in `app.js`/`db.js` and making the calls async. |
+| **Neon Postgres** | Durable relational storage with foreign keys and cascades, pooled application connections, and a direct connection for migrations. | Queries are asynchronous; tests use `pg-mem`, so a final smoke test against Neon is still important. |
 | **Seeded users + a real session login** | The brief allows mocked auth. A real password check and httpOnly session cookie cost about 40 lines and make the sharing demo feel real. | No sign-up, password reset or rate limiting. |
 | **Optimistic version check instead of real-time collaboration** | Real-time (Yjs + WebSockets) is a project on its own. The version check prevents data loss, which matters more. | Two editors can't type at the same time. The second one is asked to reload. |
 | **Import creates a new document** | The simplest flow that is clearly useful ("turn my notes into a doc"). | No attachments, and no importing into an existing doc. |
@@ -45,5 +45,5 @@ Real-time co-editing, comments, version history, sign-up and password reset, lin
 
 1. **Version history** (an append-only `document_revisions` table written on save and throttled, plus a restore button). It pairs naturally with the existing version column.
 2. **Real-time co-editing** (Yjs + WebSockets), building on presence and version conflict handling.
-3. **Persistent hosting**: a Render disk or a Postgres migration, so reviewer data survives restarts.
+3. **Operational hardening**: rate limits, password reset, and database backup/restore procedures.
 4. Frontend tests for the autosave/conflict state machine, and login rate limiting.

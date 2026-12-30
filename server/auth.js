@@ -16,21 +16,32 @@ export function verifyPassword(password, stored) {
   return expected.length === candidate.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-export function createSession(db, userId) {
+export async function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
-  db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, userId);
+  await db.query('INSERT INTO sessions (token, user_id) VALUES ($1, $2)', [token, userId]);
   return token;
 }
 
 /** Express middleware: attaches req.user when a valid session cookie is present. */
 export function loadUser(db) {
-  const stmt = db.prepare(
-    `SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
-  );
-  return (req, _res, next) => {
-    const token = req.cookies?.[SESSION_COOKIE];
-    req.user = token ? stmt.get(token) ?? null : null;
-    next();
+  return async (req, _res, next) => {
+    try {
+      const token = req.cookies?.[SESSION_COOKIE];
+      if (!token) {
+        req.user = null;
+      } else {
+        const result = await db.query(
+          `SELECT u.id, u.email, u.name
+           FROM sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token = $1`,
+          [token]
+        );
+        req.user = result.rows[0] ?? null;
+      }
+      next();
+    } catch (error) {
+      next(error);
+    }
   };
 }
 

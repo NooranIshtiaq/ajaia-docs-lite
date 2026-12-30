@@ -1,60 +1,8 @@
-import Database from 'better-sqlite3';
-import fs from 'node:fs';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { Pool, types } from 'pg';
 import { hashPassword } from './auth.js';
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  name          TEXT NOT NULL,
-  password_hash TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  token      TEXT PRIMARY KEY,
-  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS documents (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  title      TEXT NOT NULL,
-  content    TEXT NOT NULL DEFAULT '',
-  version    INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE TABLE IF NOT EXISTS document_shares (
-  document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  role        TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
-  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-  PRIMARY KEY (document_id, user_id)
-);
-
-CREATE TABLE IF NOT EXISTS access_requests (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  status       TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied')),
-  requested_at TEXT NOT NULL DEFAULT (datetime('now')),
-  resolved_at  TEXT
-);
-
-CREATE TABLE IF NOT EXISTS document_presence (
-  document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
-  PRIMARY KEY (document_id, user_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
-CREATE INDEX IF NOT EXISTS idx_shares_user ON document_shares(user_id);
-CREATE INDEX IF NOT EXISTS idx_presence_document ON document_presence(document_id, last_seen_at);
-`;
+types.setTypeParser(20, Number);
 
 export const SEED_PASSWORD = 'demo1234';
 
@@ -77,41 +25,61 @@ const WELCOME_HTML = `<h1>Welcome to Ajaia Docs</h1>
   <li><p>Sign in as Carol to see read-only access</p></li>
 </ol>`;
 
-/**
- * Opens (or creates) the SQLite database, applies the schema and seeds demo
- * data the first time. Pass ':memory:' for an isolated test database.
- */
-export function openDatabase(file = process.env.DATABASE_PATH || 'data/app.db', { seed = true } = {}) {
-  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  const db = new Database(file);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.exec(SCHEMA);
-  if (seed) seedDatabase(db);
-  return db;
+export function openDatabase(connectionString = process.env.DATABASE_URL) {
+  if (!connectionString) {
+    throw new Error('DATABASE_URL is required to connect to PostgreSQL.');
+  }
+  return new Pool({
+    connectionString,
+    max: process.env.VERCEL ? 1 : 10,
+  });
 }
 
-export function seedDatabase(db) {
-  const { count } = db.prepare('SELECT COUNT(*) AS count FROM users').get();
-  if (count > 0) {
-    const updateName = db.prepare('UPDATE users SET name = ? WHERE email = ?');
-    db.transaction(() => {
-      for (const user of SEED_USERS) updateName.run(user.name, user.email);
-    })();
-    return;
-  }
+export async function initializeDatabase(db, { seed = true } = {}) {
+  const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
+  await db.query(schema);
+  if (seed) await seedDatabase(db);
+}
 
-  const insertUser = db.prepare('INSERT INTO users (email, name, password_hash) VALUES (?, ?, ?)');
-  const ids = {};
-  db.transaction(() => {
-    for (const u of SEED_USERS) {
-      ids[u.email] = insertUser.run(u.email, u.name, hashPassword(SEED_PASSWORD)).lastInsertRowid;
+export async function seedDatabase(db) {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const userIds = {};
+    for (const user of SEED_USERS) {
+      const existing = await client.query(
+        'SELECT id FROM users WHERE lower(email) = lower($1)',
+        [user.email]
+      );
+      if (existing.rowCount) {
+        userIds[user.email] = existing.rows[0].id;
+        await client.query('UPDATE users SET name = $1 WHERE id = $2', [user.name, userIds[user.email]]);
+      } else {
+        const inserted = await client.query(
+          'INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3) RETURNING id',
+          [user.email, user.name, hashPassword(SEED_PASSWORD)]
+        );
+        userIds[user.email] = inserted.rows[0].id;
+      }
     }
-    const docId = db
-      .prepare('INSERT INTO documents (owner_id, title, content) VALUES (?, ?, ?)')
-      .run(ids['alice@ajaia.test'], 'Welcome to Ajaia Docs', WELCOME_HTML).lastInsertRowid;
-    const share = db.prepare('INSERT INTO document_shares (document_id, user_id, role) VALUES (?, ?, ?)');
-    share.run(docId, ids['bob@ajaia.test'], 'editor');
-    share.run(docId, ids['carol@ajaia.test'], 'viewer');
-  })();
+
+    const documents = await client.query('SELECT COUNT(*)::int AS count FROM documents');
+    if (documents.rows[0].count === 0) {
+      const insertedDoc = await client.query(
+        'INSERT INTO documents (owner_id, title, content) VALUES ($1, $2, $3) RETURNING id',
+        [userIds['alice@ajaia.test'], 'Welcome to Ajaia Docs', WELCOME_HTML]
+      );
+      const docId = insertedDoc.rows[0].id;
+      await client.query(
+        'INSERT INTO document_shares (document_id, user_id, role) VALUES ($1, $2, $3), ($1, $4, $5)',
+        [docId, userIds['bob@ajaia.test'], 'editor', userIds['carol@ajaia.test'], 'viewer']
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
