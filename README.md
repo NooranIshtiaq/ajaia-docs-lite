@@ -37,7 +37,7 @@ Sample files to try importing are in [`samples/`](samples/).
 
 ## Run locally
 
-Requirements: **Node.js 20+** (22 recommended, see `.nvmrc`).
+Requirements: **Node.js 24.x** (see `.nvmrc`).
 
 ```bash
 npm install
